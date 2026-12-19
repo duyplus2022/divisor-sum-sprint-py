@@ -6,17 +6,15 @@
 
 High-speed pure Python 3.13 solver computing the exact sum of positive divisors $\sigma(X)$ for up to 128 integers $2 \le X \le 2^{62} - 1$.
 
-## Algorithm
+## Algorithm (V2 Speed-Optimized Pipeline)
 
-- **Fast small-prime stripping**: Bitwise power-of-2 extraction followed by two-level chunked primorial GCD stripping (`3..53` in 64-bit, `59..257` in sub-chunks).
-- **Tiered deterministic primality testing**: Instant primality below $263^2 = 69{,}169$, a fast $n \equiv 3 \pmod 4$ path skipping inner squarings, 2-base `(2, 3)` below $1{,}373{,}653$, 3-base `(2, 7, 61)` below $4{,}759{,}123{,}141$, and Sinclair's 7-base deterministic Miller-Rabin `(2, 325, 9375, 28178, 450775, 9780504, 1795265022)` exact for all $n < 2^{64}$.
-- **Structural shortcuts**: Exact integer `math.isqrt` square reduction, 8-step Fermat close-prime probe with mod-16 quadratic-residue filter, and exact integer-verified cube reduction.
-- **Multi-stage batch factorization**:
-  1. Packed-product Pollard-Brent pre-pass (`r <= 512`, batch size 6) quickly strips medium factors (`< 2^20`) from 3-prime and unbalanced composites.
-  2. Stepped Pollard $p - 1$ Stage 1 (C-level `pow` with $2^{31}$-boosted smoothness exponents up to $B_1 = 2{,}000$) plus CRT-packed Chebyshev Wheel-210 Pairing Stage 2 ($B_2 = 60{,}000$).
-  3. Packed Williams $p + 1$ across two independent discriminants ($P = 3, 5$; $B_1 = 1{,}000, B_2 = 40{,}000$) reusing the shared Chebyshev Wheel-210 Stage 2.
-  4. Unrolled packed-product Pollard-Brent fallback (`m = 256`, batch size 5) with deterministic multi-constant retry for all remaining composites.
-- **Exact arbitrary-precision divisor sum**: Multiplicative geometric series $\sigma(p^e) = (p^{e+1} - 1) / (p - 1)$ computed in exact Python integers (handles sums $> 2^{64}$ with zero float precision loss), with per-case deduplication and memoization.
+- **Multi-level primorial GCD stripping**: Bitwise power-of-2 extraction, chunked primorial GCD stripping up to `257`, plus lazy composite-only sieve primorial stripping up to `8191` (skipped on tiny inputs) to clear small and medium factors in C-level `math.gcd`.
+- **Deduplicated tiered deterministic Miller-Rabin**: Instant primality below $263^2 = 69{,}169$ (and $8192^2$ after medium-prime stripping), fast $n \equiv 3 \pmod 4$ branch, 2-base `(2, 3)` below $1{,}373{,}653$, 3-base `(2, 7, 61)` below $4{,}759{,}123{,}141$, 4-base `(2, 13, 23, 1662803)` below $1{,}122{,}004{,}669{,}633$, and Sinclair's exact 7-base set `(2, 325, 9375, 28178, 450775, 9780504, 1795265022)` for all $n < 2^{64}$, with memoized primality caching.
+- **Structural shortcuts**: Exact `math.isqrt` square extraction, 8-step Fermat close-prime probe with mod-16 quadratic-residue filter (executed before medium primorials), and exact integer-verified cube extraction.
+- **Short Packed Pollard-Brent Pre-Pass (`c = 3`)**: Packed batch probe (`r <= 64`, `batch = 8`, starting from `c = 3` to avoid `c = 1` cycle traps) clears medium factors and splits all composites `< 2^42` in packed batches.
+- **Zero-CRT Packed Pure-C Pollard $p - 1$**: Runs Stage 1 directly modulo packed batch product $M = \prod n_i$ in C-level `pow(2, E, M)` (`pack = 6`, $B_1 = 1{,}000$) and flows directly into Chebyshev Wheel-210 Stage 2 ($B_2 = 28{,}000$) without CRT reconstruction.
+- **Packed Montgomery ECM (Suyama Curves + Batch-Inverted Wheel-60 Stage 2)**: Globally refilling packed pool (`pack = 8`) of Suyama torsion-12 Montgomery curves, Stage 1 odd ladder + pure doublings (`B1 = 140, B2 = 5400` x6 curves, escalating to `B1 = 280, B2 = 14000` x12 curves), and Montgomery batch-inverted Wheel-60 Stage 2 — factoring balanced and safe-prime 62-bit semiprimes well below Pollard-Brent cost.
+- **Exact arbitrary-precision divisor sum**: Computes $\sigma(p^e) = (p^{e+1} - 1) / (p - 1)$ in exact Python integers (handles sums $> 2^{64}$ cleanly), deterministic byte-identical output across runs.
 
 ## Run it
 

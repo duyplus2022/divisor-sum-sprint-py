@@ -4,15 +4,14 @@ import os
 _gcd = math.gcd
 _isqrt = math.isqrt
 _prod = math.prod
+_pow = pow
 
-# Chunked primorials for ultra-fast small-prime stripping up to 257
-_P1 = 16294579238595022365  # prod(odd primes 3..53), 64-bit
+_P1 = 16294579238595022365
 _P1_SUB = (
     (15015, (3, 5, 7, 11, 13)),
     (6678671, (17, 19, 23, 29, 31)),
     (162490421, (37, 41, 43, 47, 53)),
 )
-
 _P2_SUB = (
     (59 * 61 * 67 * 71 * 73 * 79 * 83 * 89, (59, 61, 67, 71, 73, 79, 83, 89)),
     (97 * 101 * 103 * 107 * 109 * 113 * 127 * 131, (97, 101, 103, 107, 109, 113, 127, 131)),
@@ -21,97 +20,94 @@ _P2_SUB = (
     (227 * 229 * 233 * 239 * 241 * 251 * 257, (227, 229, 233, 239, 241, 251, 257)),
 )
 _P2 = _prod(x[0] for x in _P2_SUB)
-_TRIAL_SQ = 263 * 263  # 69169
+_MR_32 = (7, 61)
+_MR_40 = (13, 23, 1662803)
+_MR_64 = (325, 9375, 28178, 450775, 9780504, 1795265022)
+_W60 = (1, 7, 11, 13, 17, 19, 23, 29)
 
-# Tiered deterministic Miller-Rabin bases (base 2 checked first; every base is < n in its tier)
-_MR_20_REST = (3,)  # deterministic with base 2 for n < 1_373_653
-_MR_32_REST = (7, 61)  # deterministic with base 2 for n < 4_759_123_141
-_MR_64_REST = (325, 9375, 28178, 450775, 9780504, 1795265022)  # Sinclair 2011, exact < 2^64
-
-# Lazily built smoothness exponents (zero cost on tests without hard composites)
-_PRIMES_2000: list[int] | None = None
-_PM1_E_CHUNKS: tuple[int, ...] | None = None
-_PP1_E_ODD: int | None = None
+_PRIMES_8K = None
+_MED_PRIM = None
+_PM1_E = None
+_ECM_EXPS = {}
 
 
-def _get_primes_2000() -> list[int]:
-    global _PRIMES_2000
-    if _PRIMES_2000 is not None:
-        return _PRIMES_2000
-    # Odd-only sieve up to 2000 (index i represents 2*i + 1)
-    half = 1000
-    sieve = bytearray(b"\x01") * half
-    sieve[0] = 0
-    for i in range(1, 23):  # 2*22 + 1 = 45 > sqrt(2000)
-        if sieve[i]:
-            p = (i << 1) + 1
-            start = (p * p) >> 1
-            sieve[start::p] = b"\x00" * ((half - start - 1) // p + 1)
-    _PRIMES_2000 = [(i << 1) + 1 for i, v in enumerate(sieve) if v]
-    return _PRIMES_2000
+def _get_primes():
+    global _PRIMES_8K
+    if _PRIMES_8K is None:
+        half = 4096
+        s = bytearray(b"\x01") * half
+        s[0] = 0
+        for i in range(1, 46):
+            if s[i]:
+                p = (i << 1) + 1
+                st = (p * p) >> 1
+                s[st::p] = b"\x00" * ((half - st - 1) // p + 1)
+        _PRIMES_8K = [(i << 1) + 1 for i, v in enumerate(s) if v]
+    return _PRIMES_8K
 
 
-def _get_pm1_exps() -> tuple[int, ...]:
-    global _PM1_E_CHUNKS
-    if _PM1_E_CHUNKS is not None:
-        return _PM1_E_CHUNKS
-    primes = _get_primes_2000()
-    pows1 = [1 << 31]
-    pows2 = []
-    for p in primes:
-        if p <= 600:
+def _get_med_prim():
+    global _MED_PRIM
+    if _MED_PRIM is None:
+        ps = [p for p in _get_primes() if p >= 263]
+        chunks = [(_prod(ps[i:i + 32]), ps[i:i + 32]) for i in range(0, len(ps), 32)]
+        _MED_PRIM = (_prod(c[0] for c in chunks), chunks)
+    return _MED_PRIM
+
+
+def _get_pm1_e(b1=1000):
+    global _PM1_E
+    if _PM1_E is None:
+        pows = [1 << 31]
+        for p in _get_primes():
+            if p > b1:
+                break
             pk = p
-            while pk * p <= 600:
+            while pk * p <= b1:
                 pk *= p
-            pows1.append(pk)
-            pk2 = pk
-            while pk2 * p <= 2000:
-                pk2 *= p
-            if pk2 > pk:
-                pows2.append(pk2 // pk)
-        else:
-            pows2.append(p)
-    _PM1_E_CHUNKS = (_prod(pows1), _prod(pows2))
-    return _PM1_E_CHUNKS
+            pows.append(pk)
+        _PM1_E = _prod(pows)
+    return _PM1_E
 
 
-def _get_pp1_exp_odd() -> int:
-    global _PP1_E_ODD
-    if _PP1_E_ODD is not None:
-        return _PP1_E_ODD
-    primes = _get_primes_2000()
-    pows = []
-    for p in primes:
-        if p > 1000:
-            break
-        pk = p
-        while pk * p <= 1000:
-            pk *= p
-        pows.append(pk)
-    _PP1_E_ODD = _prod(pows)
-    return _PP1_E_ODD
+def _get_ecm_e(b1):
+    res = _ECM_EXPS.get(b1)
+    if res is None:
+        pows = []
+        for p in _get_primes():
+            if p > b1:
+                break
+            pk = p
+            while pk * p <= b1:
+                pk *= p
+            pows.append(pk)
+        res = (_prod(pows), b1.bit_length() - 1)
+        _ECM_EXPS[b1] = res
+    return res
 
 
-def is_prime(n: int) -> bool:
-    """Exact deterministic primality for odd n < 2^64 with all prime factors <= 257 stripped."""
-    if n < _TRIAL_SQ:
+def is_prime(n):
+    """Exact deterministic primality for odd n < 2^64 with prime factors <= 257 stripped."""
+    if n < 69169:
         return True
     n1 = n - 1
     if n & 3 == 3:
-        # tz == 1 fast path (50% of primes): no inner squaring loop needed
         d = n >> 1
-        x = pow(2, d, n)
+        x = _pow(2, d, n)
         if x != 1 and x != n1:
             return False
-        bases = _MR_20_REST if n < 1373653 else (_MR_32_REST if n < 4759123141 else _MR_64_REST)
+        if n < 1373653:
+            x = _pow(3, d, n)
+            return x == 1 or x == n1
+        bases = _MR_32 if n < 4759123141 else (_MR_40 if n < 1122004669633 else _MR_64)
         for a in bases:
-            x = pow(a, d, n)
+            x = _pow(a, d, n)
             if x != 1 and x != n1:
                 return False
         return True
     tz = (n1 & -n1).bit_length() - 1
     d = n1 >> tz
-    x = pow(2, d, n)
+    x = _pow(2, d, n)
     if x != 1 and x != n1:
         for _ in range(tz - 1):
             x = (x * x) % n
@@ -119,9 +115,18 @@ def is_prime(n: int) -> bool:
                 break
         else:
             return False
-    bases = _MR_20_REST if n < 1373653 else (_MR_32_REST if n < 4759123141 else _MR_64_REST)
+    if n < 1373653:
+        x = _pow(3, d, n)
+        if x == 1 or x == n1:
+            return True
+        for _ in range(tz - 1):
+            x = (x * x) % n
+            if x == n1:
+                return True
+        return False
+    bases = _MR_32 if n < 4759123141 else (_MR_40 if n < 1122004669633 else _MR_64)
     for a in bases:
-        x = pow(a, d, n)
+        x = _pow(a, d, n)
         if x == 1 or x == n1:
             continue
         for _ in range(tz - 1):
@@ -133,9 +138,9 @@ def is_prime(n: int) -> bool:
     return True
 
 
-def pollard_brent(n: int, max_r: int = 0) -> int:
+def pollard_brent(n, max_r=0):
     gcd = _gcd
-    c = 1
+    c = 3
     y0 = 2
     while True:
         y = y0
@@ -146,10 +151,8 @@ def pollard_brent(n: int, max_r: int = 0) -> int:
             if max_r and r > max_r:
                 return 0
             x = y
-            if r >= 16:
-                for _ in range(r >> 4):
-                    y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n
-                    y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n
+            if r >= 8:
+                for _ in range(r >> 3):
                     y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n
                     y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n; y = (y * y + c) % n
             else:
@@ -160,11 +163,7 @@ def pollard_brent(n: int, max_r: int = 0) -> int:
                 ys = y
                 lim = 256 if 256 < r - k else r - k
                 if lim == 256:
-                    for _ in range(32):
-                        y = (y * y + c) % n; q = (q * (x - y)) % n
-                        y = (y * y + c) % n; q = (q * (x - y)) % n
-                        y = (y * y + c) % n; q = (q * (x - y)) % n
-                        y = (y * y + c) % n; q = (q * (x - y)) % n
+                    for _ in range(64):
                         y = (y * y + c) % n; q = (q * (x - y)) % n
                         y = (y * y + c) % n; q = (q * (x - y)) % n
                         y = (y * y + c) % n; q = (q * (x - y)) % n
@@ -185,195 +184,14 @@ def pollard_brent(n: int, max_r: int = 0) -> int:
             return g
         if max_r:
             return 0
-        c += 1
+        c += 2
         y0 = (y0 + 1) % n or 2
 
 
-def _chebyshev_v_pair(v1: int, k: int, mod: int) -> tuple[int, int]:
-    """Return (V_k, V_{k+1}) mod `mod` where V_0 = 2, V_1 = v1."""
-    if k == 0:
-        return 2 % mod, v1 % mod
-    u = v1 % mod
-    v = (u * u - 2) % mod
-    for ch in bin(k)[3:]:
-        if ch == "0":
-            v = (u * v - v1) % mod
-            u = (u * u - 2) % mod
-        else:
-            u = (u * v - v1) % mod
-            v = (v * v - 2) % mod
-    return u, v
-
-
-def _wheel210_stage2(
-    active: list[int],
-    v1: int,
-    M: int,
-    k_start: int,
-    k_end: int,
-    found: dict[int, int],
-    survivors: list[int],
-) -> None:
-    """Shared Chebyshev Wheel-210 Pairing Stage 2 modulo M (works for both p-1 and p+1)."""
+def _packed_brent(nums, found, max_r=0, batch_size=8):
+    """Unified packed Pollard-Brent (probe when max_r > 0, full fallback when max_r == 0)."""
     gcd = _gcd
-    v2 = (v1 * v1 - 2) % M
-    v_odd = [0] * 105
-    v_odd[1] = v1
-    v_odd[3] = (v2 * v1 - v1) % M
-    prev2 = v1
-    prev1 = v_odd[3]
-    for r in range(5, 105, 2):
-        cur = (v2 * prev1 - prev2) % M
-        v_odd[r] = cur
-        prev2 = prev1
-        prev1 = cur
-
-    (R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11,
-     R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23) = (
-        v_odd[1], v_odd[11], v_odd[13], v_odd[17], v_odd[19], v_odd[23],
-        v_odd[29], v_odd[31], v_odd[37], v_odd[41], v_odd[43], v_odd[47],
-        v_odd[53], v_odd[59], v_odd[61], v_odd[67], v_odd[71], v_odd[73],
-        v_odd[79], v_odd[83], v_odd[89], v_odd[97], v_odd[101], v_odd[103],
-    )
-
-    # Giant step base G1 = V_210(v1) = V_2(V_3(V_5(V_7(v1)))) in 6 mul-mods (reusing v_odd[7])
-    a7 = v_odd[7]
-    t2 = (a7 * a7 - 2) % M
-    t3 = (a7 * t2 - a7) % M
-    a35 = (t2 * t3 - a7) % M
-    u2 = (a35 * a35 - 2) % M
-    a105 = (a35 * u2 - a35) % M
-    G1 = (a105 * a105 - 2) % M
-    Gk_prev, Gk = _chebyshev_v_pair(G1, k_start - 1, M)
-
-    prod = 1
-    cnt = 0
-    for _ in range(k_start, k_end + 1):
-        p = prod
-        p = (p * (Gk - R0)) % M; p = (p * (Gk - R1)) % M; p = (p * (Gk - R2)) % M; p = (p * (Gk - R3)) % M
-        p = (p * (Gk - R4)) % M; p = (p * (Gk - R5)) % M; p = (p * (Gk - R6)) % M; p = (p * (Gk - R7)) % M
-        p = (p * (Gk - R8)) % M; p = (p * (Gk - R9)) % M; p = (p * (Gk - R10)) % M; p = (p * (Gk - R11)) % M
-        p = (p * (Gk - R12)) % M; p = (p * (Gk - R13)) % M; p = (p * (Gk - R14)) % M; p = (p * (Gk - R15)) % M
-        p = (p * (Gk - R16)) % M; p = (p * (Gk - R17)) % M; p = (p * (Gk - R18)) % M; p = (p * (Gk - R19)) % M
-        p = (p * (Gk - R20)) % M; p = (p * (Gk - R21)) % M; p = (p * (Gk - R22)) % M; p = (p * (Gk - R23)) % M
-        prod = p
-        Gk_prev, Gk = Gk, (G1 * Gk - Gk_prev) % M
-        cnt += 1
-        if cnt == 10:
-            g = gcd(prod, M)
-            cnt = 0
-            prod = 1
-            if g > 1:
-                na = []
-                for n in active:
-                    d = gcd(g, n)
-                    if d == 1:
-                        na.append(n)
-                    elif d < n:
-                        found[n] = d
-                    else:
-                        survivors.append(n)
-                if len(na) != len(active):
-                    active = na
-                    if not active:
-                        return
-                    M = active[0] if len(active) == 1 else _prod(active)
-                    G1 %= M; Gk %= M; Gk_prev %= M
-                    R0 %= M; R1 %= M; R2 %= M; R3 %= M; R4 %= M; R5 %= M
-                    R6 %= M; R7 %= M; R8 %= M; R9 %= M; R10 %= M; R11 %= M
-                    R12 %= M; R13 %= M; R14 %= M; R15 %= M; R16 %= M; R17 %= M
-                    R18 %= M; R19 %= M; R20 %= M; R21 %= M; R22 %= M; R23 %= M
-    if cnt and active:
-        g = gcd(prod, M)
-        if g > 1:
-            na = []
-            for n in active:
-                d = gcd(g, n)
-                if d == 1:
-                    na.append(n)
-                elif d < n:
-                    found[n] = d
-                else:
-                    survivors.append(n)
-            active = na
-    survivors.extend(active)
-
-
-def _packed_brent_batch(nums: list[int], found: dict[int, int]) -> None:
-    gcd = _gcd
-    for idx in range(0, len(nums), 5):
-        active = list(nums[idx:idx + 5])
-        if len(active) == 1:
-            found[active[0]] = pollard_brent(active[0])
-            continue
-        M = _prod(active)
-        c = 1
-        y = 2
-        r = 1
-        q = 1
-        while active:
-            x = y
-            if r >= 16:
-                for _ in range(r >> 4):
-                    y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
-                    y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
-                    y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
-                    y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
-            else:
-                for _ in range(r):
-                    y = (y * y + c) % M
-            k = 0
-            while k < r and active:
-                ys = y
-                lim = 256 if 256 < r - k else r - k
-                if lim == 256:
-                    for _ in range(32):
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                else:
-                    for _ in range(lim):
-                        y = (y * y + c) % M
-                        q = (q * (x - y)) % M
-                g = gcd(q, M)
-                k += 256
-                if g > 1:
-                    na = []
-                    for n in active:
-                        d = gcd(g, n)
-                        if d == 1:
-                            na.append(n)
-                        elif d < n:
-                            found[n] = d
-                        else:
-                            yt = ys % n
-                            xt = x % n
-                            gt = 1
-                            while gt == 1:
-                                yt = (yt * yt + c) % n
-                                gt = gcd(xt - yt, n)
-                            found[n] = gt if gt < n else pollard_brent(n)
-                    if len(na) != len(active):
-                        active = na
-                        if not active:
-                            break
-                        M = active[0] if len(active) == 1 else _prod(active)
-                        y %= M
-                        x %= M
-                        q = 1
-            r <<= 1
-
-
-def _packed_brent_probe(nums: list[int], max_r: int, batch_size: int = 6) -> tuple[dict[int, int], list[int]]:
-    """Run Packed-Product Pollard-Brent up to `max_r`; returns (found_splits, survivors)."""
-    gcd = _gcd
-    found: dict[int, int] = {}
-    survivors: list[int] = []
+    surv = []
     for idx in range(0, len(nums), batch_size):
         active = list(nums[idx:idx + batch_size])
         if len(active) == 1:
@@ -382,19 +200,17 @@ def _packed_brent_probe(nums: list[int], max_r: int, batch_size: int = 6) -> tup
             if d:
                 found[n] = d
             else:
-                survivors.append(n)
+                surv.append(n)
             continue
         M = _prod(active)
-        c = 1
+        c = 3
         y = 2
         r = 1
         q = 1
-        while active and r <= max_r:
+        while active and (not max_r or r <= max_r):
             x = y
-            if r >= 16:
-                for _ in range(r >> 4):
-                    y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
-                    y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
+            if r >= 8:
+                for _ in range(r >> 3):
                     y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
                     y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M; y = (y * y + c) % M
             else:
@@ -405,11 +221,7 @@ def _packed_brent_probe(nums: list[int], max_r: int, batch_size: int = 6) -> tup
                 ys = y
                 lim = 256 if 256 < r - k else r - k
                 if lim == 256:
-                    for _ in range(32):
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
-                        y = (y * y + c) % M; q = (q * (x - y)) % M
+                    for _ in range(64):
                         y = (y * y + c) % M; q = (q * (x - y)) % M
                         y = (y * y + c) % M; q = (q * (x - y)) % M
                         y = (y * y + c) % M; q = (q * (x - y)) % M
@@ -437,8 +249,10 @@ def _packed_brent_probe(nums: list[int], max_r: int, batch_size: int = 6) -> tup
                                 gt = gcd(xt - yt, n)
                             if gt < n:
                                 found[n] = gt
+                            elif max_r:
+                                surv.append(n)
                             else:
-                                survivors.append(n)
+                                found[n] = pollard_brent(n, 0)
                     if len(na) != len(active):
                         active = na
                         if not active:
@@ -448,249 +262,504 @@ def _packed_brent_probe(nums: list[int], max_r: int, batch_size: int = 6) -> tup
                         x %= M
                         q = 1
             r <<= 1
-        survivors.extend(active)
-    return found, survivors
+        surv.extend(active)
+    return surv
 
 
-def _split_hard_batch(nums: list[int]) -> dict[int, int]:
-    """Factor sorted distinct hard composites (>= 2^44) via p-1 -> p+1 -> Packed Brent."""
+def _split_gcd(g, active, found):
     gcd = _gcd
-    E_chunks = _get_pm1_exps()
-    found: dict[int, int] = {}
-
-    # Stage 1 of Pollard p-1 (per-number C pow)
-    ready: list[tuple[int, int]] = []
-    survivors: list[int] = []
-    for n in nums:
-        a = 2
-        hit = 0
-        for E in E_chunks:
-            a = pow(a, E, n)
-            g = gcd(a - 1, n)
-            if 1 < g < n:
-                hit = g
-                break
-            if g == n:
-                hit = -1
-                break
-        if hit > 0:
-            found[n] = hit
-        elif hit == 0:
-            ready.append((n, a))
+    na = []
+    for n in active:
+        d = gcd(g, n)
+        if d == 1 or d == n:
+            na.append(n)
         else:
-            survivors.append(n)
+            found[n] = d
+    return na
 
-    # Stage 2 of Pollard p-1: CRT-packed Chebyshev Wheel-210 (B1=2000 -> B2=60000)
-    k_start_pm1 = 9   # 2000 // 210
-    k_end_pm1 = 286   # (60000 + 105) // 210
-    for i in range(0, len(ready), 5):
-        batch = ready[i:i + 5]
-        M = 1
-        A = 0
-        active: list[int] = []
-        for n, a in batch:
-            g = gcd(M, n)
-            if g > 1:
-                if g < n:
-                    found[n] = g
+
+_W210_R = (
+    1, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47,
+    53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103,
+)
+
+
+def _pm1_packed(nums, found, b1=1000, b2=28000, pack=6):
+    """Zero-CRT packed pure-C Pollard p-1 Stage 1 + Chebyshev Wheel-210 Stage 2."""
+    gcd = _gcd
+    E = _get_pm1_e(b1)
+    k_start = max(1, b1 // 210)
+    k_end = (b2 + 105) // 210
+    surv = []
+
+    for i in range(0, len(nums), pack):
+        active = list(nums[i:i + pack])
+        M = active[0] if len(active) == 1 else _prod(active)
+        a = _pow(2, E, M)
+        g = gcd(a - 1, M)
+        if g > 1:
+            na = []
+            for n in active:
+                d = gcd(g, n)
+                if d == 1:
+                    na.append(n)
+                elif d < n:
+                    found[n] = d
                 else:
-                    survivors.append(n)
+                    surv.append(n)
+            if not na:
                 continue
-            if M == 1:
-                M = n
-                A = a
-            else:
-                inv = pow(M, -1, n)
-                A = A + M * (((a - A) * inv) % n)
-                M *= n
-            active.append(n)
-        if active:
-            try:
-                Ainv = pow(A, -1, M)
-            except ValueError:
-                g = gcd(A, M)
-                na = []
-                for n in active:
-                    d = gcd(g, n)
-                    if d == 1:
-                        na.append(n)
-                    elif d < n:
-                        found[n] = d
-                    else:
-                        survivors.append(n)
-                if not na:
-                    continue
+            if len(na) != len(active):
                 active = na
                 M = active[0] if len(active) == 1 else _prod(active)
-                A %= M
-                Ainv = pow(A, -1, M)
-            _wheel210_stage2(active, (A + Ainv) % M, M, k_start_pm1, k_end_pm1, found, survivors)
+                a %= M
 
-    # Williams p+1 (2 independent discriminants P=3 -> D=5, P=5 -> D=21; P1=1000, P2=40000)
-    if survivors:
-        E_pp1_odd = _get_pp1_exp_odd()
-        k_start_pp1 = 4   # 1000 // 210
-        k_end_pp1 = 190   # (40000 + 105) // 210
-        for seed_P in (3, 5):
-            if not survivors:
-                break
-            next_surv: list[int] = []
-            for i in range(0, len(survivors), 5):
-                active = list(survivors[i:i + 5])
-                M = active[0] if len(active) == 1 else _prod(active)
-                v, _ = _chebyshev_v_pair(seed_P, E_pp1_odd, M)
-                # Apply 2^31 via 31 single-mul doublings V_{2m} = V_m^2 - 2 mod M
-                for _ in range(31):
-                    v = (v * v - 2) % M
-                g = gcd(v - 2, M)
+        try:
+            ainv = _pow(a, -1, M)
+        except ValueError:
+            surv.extend(_split_gcd(gcd(a, M), active, found))
+            continue
+
+        v1 = (a + ainv) % M
+        v2 = (v1 * v1 - 2) % M
+        v_odd = [0] * 105
+        v_odd[1] = v1
+        v_odd[3] = (v2 * v1 - v1) % M
+        p2 = v1
+        p1 = v_odd[3]
+        for r in range(5, 105, 2):
+            cur = (v2 * p1 - p2) % M
+            v_odd[r] = cur
+            p2 = p1
+            p1 = cur
+
+        rs = [v_odd[r] for r in _W210_R]
+        (R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11,
+         R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23) = rs
+        a7 = v_odd[7]
+        t2 = (a7 * a7 - 2) % M
+        t3 = (a7 * t2 - a7) % M
+        a35 = (t2 * t3 - a7) % M
+        u2 = (a35 * a35 - 2) % M
+        a105 = (a35 * u2 - a35) % M
+        G1 = (a105 * a105 - 2) % M
+
+        km = k_start - 1
+        if km == 0:
+            Gk_prev, Gk = 2 % M, G1
+        else:
+            cu = G1
+            cv = (cu * cu - 2) % M
+            for ch in bin(km)[3:]:
+                if ch == "0":
+                    cv = (cu * cv - G1) % M
+                    cu = (cu * cu - 2) % M
+                else:
+                    cu = (cu * cv - G1) % M
+                    cv = (cv * cv - 2) % M
+            Gk_prev, Gk = cu, cv
+
+        pr = 1
+        cnt = 0
+        for _ in range(k_start, k_end + 1):
+            p = pr
+            p = (p * (Gk - R0)) % M; p = (p * (Gk - R1)) % M; p = (p * (Gk - R2)) % M; p = (p * (Gk - R3)) % M
+            p = (p * (Gk - R4)) % M; p = (p * (Gk - R5)) % M; p = (p * (Gk - R6)) % M; p = (p * (Gk - R7)) % M
+            p = (p * (Gk - R8)) % M; p = (p * (Gk - R9)) % M; p = (p * (Gk - R10)) % M; p = (p * (Gk - R11)) % M
+            p = (p * (Gk - R12)) % M; p = (p * (Gk - R13)) % M; p = (p * (Gk - R14)) % M; p = (p * (Gk - R15)) % M
+            p = (p * (Gk - R16)) % M; p = (p * (Gk - R17)) % M; p = (p * (Gk - R18)) % M; p = (p * (Gk - R19)) % M
+            p = (p * (Gk - R20)) % M; p = (p * (Gk - R21)) % M; p = (p * (Gk - R22)) % M; p = (p * (Gk - R23)) % M
+            pr = p
+            Gk_prev, Gk = Gk, (G1 * Gk - Gk_prev) % M
+            cnt += 1
+            if cnt == 24:
+                g = gcd(pr, M)
+                cnt = 0
+                pr = 1
                 if g > 1:
-                    na = []
-                    for n in active:
-                        d = gcd(g, n)
-                        if d == 1:
-                            na.append(n)
-                        elif d < n:
-                            found[n] = d
-                        else:
-                            next_surv.append(n)
-                    if not na:
-                        continue
-                    active = na
-                    M = active[0] if len(active) == 1 else _prod(active)
-                    v %= M
-                _wheel210_stage2(active, v, M, k_start_pp1, k_end_pp1, found, next_surv)
-            survivors = next_surv
-
-    # Remaining ~25% survivors: Packed-Product Pollard-Brent
-    if survivors:
-        _packed_brent_batch(survivors, found)
-
-    return found
+                    na = _split_gcd(g, active, found)
+                    if len(na) != len(active):
+                        active = na
+                        if not active:
+                            break
+                        M = active[0] if len(active) == 1 else _prod(active)
+                        G1 %= M; Gk %= M; Gk_prev %= M
+                        rs = [v % M for v in rs]
+                        (R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11,
+                         R12, R13, R14, R15, R16, R17, R18, R19, R20, R21, R22, R23) = rs
+        if cnt and active:
+            g = gcd(pr, M)
+            if g > 1:
+                active = _split_gcd(g, active, found)
+        surv.extend(active)
+    return surv
 
 
-def _reduce_composite(n: int, mult: int, factors: dict[int, int], pending: list[tuple[int, int]], comp_set: set[int]) -> None:
-    """Apply fast structural shortcuts; factor < 2^36 directly and batch-probe >= 2^36."""
-    isqrt = _isqrt
-    stack = [(n, mult)]
-    while stack:
-        cur, m = stack.pop()
-        if cur == 1:
-            continue
-        if is_prime(cur):
-            factors[cur] = factors.get(cur, 0) + m
-            continue
-        r = isqrt(cur)
-        if r * r == cur:
-            stack.append((r, m << 1))
-            continue
-        # 8-step Fermat close-prime probe
-        a = r + 1
-        diff = a * a - cur
-        found = 0
-        for _ in range(8):
-            if (0x213 >> (diff & 15)) & 1:
-                b = isqrt(diff)
-                if b * b == diff:
-                    found = a - b
-                    break
-            diff += (a << 1) + 1
-            a += 1
-        if found:
-            stack.append((found, m))
-            stack.append((cur // found, m))
-            continue
-        # Exact cube check (verified by exact integer multiplication)
-        if cur >= 18191447:  # 263^3
-            cb = int(cur ** (1.0 / 3.0) + 0.5)
-            cb3 = cb * cb * cb
-            if cb3 < cur:
-                cb += 1
-                cb3 = cb * cb * cb
-            elif cb3 > cur:
-                cb -= 1
-                cb3 = cb * cb * cb
-            if cb3 == cur:
-                stack.append((cb, m * 3))
+def _mont_ladder(x1, k, a24, M):
+    x0 = x1
+    z0 = 1
+    u = x1 + 1
+    u = (u * u) % M
+    v = x1 - 1
+    v = (v * v) % M
+    t = u - v
+    x2 = (u * v) % M
+    z2 = (t * (v + a24 * t)) % M
+    if M.bit_length() <= 260:
+        for ch in bin(k)[3:]:
+            if ch == "0":
+                a = x0 + z0; b = x0 - z0
+                u = (b * (x2 + z2)) % M; v = (a * (x2 - z2)) % M
+                t1 = u + v; t2 = u - v
+                x2 = (t1 * t1) % M; z2 = (x1 * ((t2 * t2) % M)) % M
+                aa = (a * a) % M; bb = (b * b) % M; t = aa - bb
+                x0 = (aa * bb) % M; z0 = (t * (bb + a24 * t)) % M
+            else:
+                a = x2 + z2; b = x2 - z2
+                u = ((x0 - z0) * a) % M; v = ((x0 + z0) * b) % M
+                t1 = u + v; t2 = u - v
+                x0 = (t1 * t1) % M; z0 = (x1 * ((t2 * t2) % M)) % M
+                aa = (a * a) % M; bb = (b * b) % M; t = aa - bb
+                x2 = (aa * bb) % M; z2 = (t * (bb + a24 * t)) % M
+    else:
+        for ch in bin(k)[3:]:
+            if ch == "0":
+                a = x0 + z0; b = x0 - z0
+                u = (b * (x2 + z2)) % M; v = (a * (x2 - z2)) % M
+                t1 = u + v; t2 = u - v
+                x2 = (t1 * t1) % M; z2 = (x1 * ((t2 * t2) % M)) % M
+                aa = (a * a) % M; bb = (b * b) % M; t = aa - bb
+                x0 = (aa * bb) % M; z0 = (t * (bb + (a24 * t) % M)) % M
+            else:
+                a = x2 + z2; b = x2 - z2
+                u = ((x0 - z0) * a) % M; v = ((x0 + z0) * b) % M
+                t1 = u + v; t2 = u - v
+                x0 = (t1 * t1) % M; z0 = (x1 * ((t2 * t2) % M)) % M
+                aa = (a * a) % M; bb = (b * b) % M; t = aa - bb
+                x2 = (aa * bb) % M; z2 = (t * (bb + (a24 * t) % M)) % M
+    return x0, z0, x2, z2
+
+
+def _batch_inv(xs, zs, M):
+    n = len(zs)
+    pref = [0] * n
+    acc = 1
+    for i in range(n):
+        acc = (acc * zs[i]) % M
+        pref[i] = acc
+    g = _gcd(acc, M)
+    if g > 1:
+        return None, g
+    inv_acc = _pow(acc, -1, M)
+    aff = [0] * n
+    for i in range(n - 1, 0, -1):
+        aff[i] = (xs[i] * ((inv_acc * pref[i - 1]) % M)) % M
+        inv_acc = (inv_acc * zs[i]) % M
+    aff[0] = (xs[0] * inv_acc) % M
+    return aff, 1
+
+
+def _ecm_w60(nums, found, b1, b2, curves, pack, sigma_start):
+    """Packed Montgomery ECM (Suyama curves, inlined Wheel-60 batch-inverted Stage 2)."""
+    gcd = _gcd
+    E_odd, twos = _get_ecm_e(b1)
+    k_start = max(1, b1 // 60)
+    k_end = (b2 + 30) // 60
+    pool = list(nums)
+    sigma = sigma_start
+
+    for _ in range(curves):
+        if not pool:
+            break
+        sigma += 1
+        next_pool = []
+        for idx in range(0, len(pool), pack):
+            active = list(pool[idx:idx + pack])
+            M = active[0] if len(active) == 1 else _prod(active)
+            u = (sigma * sigma - 5) % M
+            v = (4 * sigma) % M
+            u3 = (u * u % M) * u % M
+            v3 = (v * v % M) * v % M
+            denom = (16 * u3 * v) % M
+            comb = (denom * v3) % M
+            g = gcd(comb, M)
+            if g > 1:
+                next_pool.extend(_split_gcd(g, active, found))
                 continue
-        if cur < (1 << 36):
-            d = pollard_brent(cur)
-            stack.append((d, m))
-            stack.append((cur // d, m))
-            continue
-        pending.append((cur, m))
-        comp_set.add(cur)
+            inv_comb = _pow(comb, -1, M)
+            diff = (v - u) % M
+            a24 = ((diff * diff % M) * diff % M) * (3 * u + v) % M * ((inv_comb * v3) % M) % M
+            x1 = (u3 * ((inv_comb * denom) % M)) % M
+
+            xq, zq, _, _ = _mont_ladder(x1, E_odd, a24, M)
+            for _ in range(twos):
+                ud = xq + zq; ud = (ud * ud) % M
+                vd = xq - zq; vd = (vd * vd) % M
+                td = ud - vd
+                xq = (ud * vd) % M
+                zq = (td * (vd + (a24 * td) % M)) % M
+
+            g = gcd(zq, M)
+            if g > 1:
+                na = _split_gcd(g, active, found)
+                if len(na) != len(active):
+                    active = na
+                    if not active:
+                        continue
+                    M = active[0] if len(active) == 1 else _prod(active)
+                    xq %= M; zq %= M; a24 %= M
+                if gcd(zq, M) > 1:
+                    next_pool.extend(active)
+                    continue
+
+            ud = xq + zq; ud = (ud * ud) % M
+            vd = xq - zq; vd = (vd * vd) % M
+            td = ud - vd
+            x2q = (ud * vd) % M
+            z2q = (td * (vd + (a24 * td) % M)) % M
+            comb2 = (zq * z2q) % M
+            g = gcd(comb2, M)
+            if g > 1:
+                next_pool.extend(_split_gcd(g, active, found))
+                continue
+            inv_c2 = _pow(comb2, -1, M)
+            qx = (xq * ((inv_c2 * z2q) % M)) % M
+            q2x = (x2q * ((inv_c2 * zq) % M)) % M
+            q2p = q2x + 1
+            q2m = q2x - 1
+
+            bx = [0] * 30
+            bz = [0] * 30
+            bx[1] = qx
+            bz[1] = 1
+            u = (q2m * (qx + 1)) % M
+            v = (q2p * (qx - 1)) % M
+            t1 = u + v
+            t2 = u - v
+            bx[3] = (t1 * t1) % M
+            bz[3] = (qx * ((t2 * t2) % M)) % M
+            px0, pz0 = qx, 1
+            px1, pz1 = bx[3], bz[3]
+            for r in range(5, 30, 2):
+                u = ((px1 - pz1) * q2p) % M
+                v = ((px1 + pz1) * q2m) % M
+                t1 = u + v
+                t2 = u - v
+                nx = (pz0 * ((t1 * t1) % M)) % M
+                nz = (px0 * ((t2 * t2) % M)) % M
+                bx[r] = nx
+                bz[r] = nz
+                px0, pz0 = px1, pz1
+                px1, pz1 = nx, nz
+
+            gx, gz = bx[15], bz[15]
+            for _ in range(2):
+                ud = gx + gz; ud = (ud * ud) % M
+                vd = gx - gz; vd = (vd * vd) % M
+                td = ud - vd
+                gx = (ud * vd) % M
+                gz = (td * (vd + (a24 * td) % M)) % M
+
+            aff_r, g = _batch_inv([bx[r] for r in _W60] + [gx], [bz[r] for r in _W60] + [gz], M)
+            if aff_r is None:
+                next_pool.extend(_split_gcd(g, active, found))
+                continue
+            R0, R1, R2, R3, R4, R5, R6, R7, gx_base = aff_r
+
+            gbp = gx_base + 1
+            gbm = gx_base - 1
+            if k_start == 1:
+                prev_x, prev_z = gx_base, 1
+                ud = (gbp * gbp) % M
+                vd = (gbm * gbm) % M
+                td = ud - vd
+                cur_x = (ud * vd) % M
+                cur_z = (td * (vd + (a24 * td) % M)) % M
+                g_xs = [gx_base, cur_x]
+                g_zs = [1, cur_z]
+                rem = k_end - 2
+            else:
+                prev_x, prev_z, cur_x, cur_z = _mont_ladder(gx_base, k_start - 1, a24, M)
+                g_xs = [cur_x]
+                g_zs = [cur_z]
+                rem = k_end - k_start
+            for _s in range(max(0, rem)):
+                u = ((cur_x - cur_z) * gbp) % M
+                v = ((cur_x + cur_z) * gbm) % M
+                t1 = u + v
+                t2 = u - v
+                nx = (prev_z * ((t1 * t1) % M)) % M
+                nz = (prev_x * ((t2 * t2) % M)) % M
+                prev_x, prev_z = cur_x, cur_z
+                cur_x, cur_z = nx, nz
+                g_xs.append(nx)
+                g_zs.append(nz)
+
+            aff_g, g = _batch_inv(g_xs, g_zs, M)
+            if aff_g is None:
+                next_pool.extend(_split_gcd(g, active, found))
+                continue
+            pr = 1
+            for Gk in aff_g:
+                p = pr
+                p = (p * (Gk - R0)) % M; p = (p * (Gk - R1)) % M; p = (p * (Gk - R2)) % M; p = (p * (Gk - R3)) % M
+                p = (p * (Gk - R4)) % M; p = (p * (Gk - R5)) % M; p = (p * (Gk - R6)) % M; p = (p * (Gk - R7)) % M
+                pr = p
+            g = gcd(pr, M)
+            if g > 1:
+                active = _split_gcd(g, active, found)
+            next_pool.extend(active)
+        pool = next_pool
+    return pool
 
 
-def _strip_small(x: int) -> tuple[int, int]:
-    """Strip prime factors <= 257; return (partial_sigma, remaining_x)."""
+def _strip_chunks(x, g, chunks):
     gcd = _gcd
     ans = 1
-    tz = (x & -x).bit_length() - 1
-    if tz:
-        x >>= tz
-        ans = (1 << (tz + 1)) - 1
-        if x == 1:
-            return ans, 1
-    g = gcd(x, _P1)
-    if g > 1:
-        for sub_p, primes in _P1_SUB:
-            sg = gcd(g, sub_p)
-            if sg > 1:
-                for p in primes:
-                    if sg % p == 0:
-                        pk = p
+    for sub_p, ps in chunks:
+        sg = gcd(g, sub_p)
+        if sg > 1:
+            for p in ps:
+                if sg % p == 0:
+                    pk = p
+                    x //= p
+                    while x % p == 0:
                         x //= p
-                        while x % p == 0:
-                            x //= p
-                            pk *= p
-                        ans *= (pk * p - 1) // (p - 1)
-                        sg //= p
-                        if sg == 1:
-                            break
-                if x == 1:
-                    return ans, 1
-    if x < 3481:  # 59 * 59
-        return ans * (x + 1), 1
-    g = gcd(x, _P2)
-    if g > 1:
-        for sub_p, primes in _P2_SUB:
-            sg = gcd(g, sub_p)
-            if sg > 1:
-                for p in primes:
-                    if sg % p == 0:
-                        pk = p
-                        x //= p
-                        while x % p == 0:
-                            x //= p
-                            pk *= p
-                        ans *= (pk * p - 1) // (p - 1)
-                        sg //= p
-                        if sg == 1:
-                            break
-                if x == 1:
-                    return ans, 1
-    if x < _TRIAL_SQ or is_prime(x):
-        return ans * (x + 1), 1
+                        pk *= p
+                    ans *= (pk * p - 1) // (p - 1)
+                    sg //= p
+                    if sg == 1:
+                        break
+            if x == 1:
+                return ans, 1
     return ans, x
 
 
-def solve_batch(nums: list[int]) -> list[int]:
-    """Compute exact sigma(x) for every x in `nums` using batch-accelerated factorization."""
+def _fermat_probe(n, r):
     isqrt = _isqrt
-    results: dict[int, int] = {}
-    deferred: dict[int, tuple[int, dict[int, int], list[tuple[int, int]]]] = {}
-    comp_set: set[int] = set()
+    a = r + 1
+    diff = a * a - n
+    for _ in range(8):
+        if (0x213 >> (diff & 15)) & 1:
+            b = isqrt(diff)
+            if b * b == diff:
+                return a - b
+        diff += (a << 1) + 1
+        a += 1
+    return 0
+
+
+def solve_batch(nums):
+    """Compute exact sigma(x) for every x in `nums`."""
+    isqrt = _isqrt
+    gcd = _gcd
+    results = {}
+    deferred = {}
+    comp_set = set()
+    prime_cache = set()
+    stage1_comps = []
 
     for x in nums:
         if x in results or x in deferred:
             continue
-        ans, rem = _strip_small(x)
-        if rem == 1:
-            results[x] = ans
+        orig_x = x
+        ans = 1
+        tz = (x & -x).bit_length() - 1
+        if tz:
+            x >>= tz
+            ans = (1 << (tz + 1)) - 1
+            if x == 1:
+                results[orig_x] = ans
+                continue
+        g = gcd(x, _P1)
+        if g > 1:
+            a1, x = _strip_chunks(x, g, _P1_SUB)
+            ans *= a1
+            if x == 1:
+                results[orig_x] = ans
+                continue
+        if x < 3481:
+            results[orig_x] = ans * (x + 1)
             continue
-        factors: dict[int, int] = {}
-        pending: list[tuple[int, int]] = []
-        _reduce_composite(rem, 1, factors, pending, comp_set)
+        g = gcd(x, _P2)
+        if g > 1:
+            a2, x = _strip_chunks(x, g, _P2_SUB)
+            ans *= a2
+            if x == 1:
+                results[orig_x] = ans
+                continue
+        if x < 69169 or x in prime_cache or is_prime(x):
+            prime_cache.add(x)
+            results[orig_x] = ans * (x + 1)
+            continue
+        stage1_comps.append((orig_x, ans, x))
+        deferred[orig_x] = None
+
+    use_med = len(stage1_comps) >= 3
+    if use_med:
+        med_p, med_ch = _get_med_prim()
+
+    for orig_x, ans, x in stage1_comps:
+        r = isqrt(x)
+        fd = -1 if r * r == x else _fermat_probe(x, r)
+
+        if fd == 0 and use_med:
+            g = gcd(x, med_p)
+            if g > 1:
+                am, x = _strip_chunks(x, g, med_ch)
+                ans *= am
+                if x == 1:
+                    del deferred[orig_x]
+                    results[orig_x] = ans
+                    continue
+                if x < 67256401 or x in prime_cache or is_prime(x):
+                    prime_cache.add(x)
+                    del deferred[orig_x]
+                    results[orig_x] = ans * (x + 1)
+                    continue
+
+        factors = {}
+        pending = []
+        if fd == -1:
+            stack = [(r, 2, False)]
+        elif fd > 0:
+            stack = [(fd, 1, False), (x // fd, 1, False)]
+        else:
+            stack = [(x, 1, True)]
+
+        while stack:
+            cur, m, is_c = stack.pop()
+            if cur == 1:
+                continue
+            if not is_c:
+                if cur in prime_cache or is_prime(cur):
+                    prime_cache.add(cur)
+                    factors[cur] = factors.get(cur, 0) + m
+                    continue
+            r = isqrt(cur)
+            if r * r == cur:
+                stack.append((r, m << 1, False))
+                continue
+            fd2 = _fermat_probe(cur, r)
+            if fd2:
+                stack.append((fd2, m, False))
+                stack.append((cur // fd2, m, False))
+                continue
+            if cur >= 18191447:
+                cb = int(cur ** (1.0 / 3.0) + 0.5)
+                cb3 = cb * cb * cb
+                if cb3 < cur:
+                    cb += 1
+                    cb3 = cb * cb * cb
+                elif cb3 > cur:
+                    cb -= 1
+                    cb3 = cb * cb * cb
+                if cb3 == cur:
+                    stack.append((cb, m * 3, False))
+                    continue
+            pending.append((cur, m))
+            comp_set.add(cur)
+
         if not pending:
             for p, e in factors.items():
                 if e == 1:
@@ -699,69 +768,82 @@ def solve_batch(nums: list[int]) -> list[int]:
                     ans *= 1 + p + p * p
                 else:
                     ans *= (p ** (e + 1) - 1) // (p - 1)
-            results[x] = ans
+            del deferred[orig_x]
+            results[orig_x] = ans
         else:
-            deferred[x] = (ans, factors, pending)
+            deferred[orig_x] = (ans, factors, pending)
 
     if comp_set:
-        split_cache: dict[int, int] = {}
-        hard_wave: set[int] = set()
-        # Pass 1: Packed Brent Probe (r <= 512, B = 6) eliminates medium/3-prime factors cheaply
+        split_cache = {}
+
+        def _enqueue(fmap, dest):
+            for c, d in fmap.items():
+                for part in (d, c // d):
+                    if part > 1 and part not in prime_cache and part not in split_cache:
+                        if is_prime(part):
+                            prime_cache.add(part)
+                        else:
+                            r = isqrt(part)
+                            if r * r == part:
+                                split_cache[part] = r
+                                if r not in prime_cache and r not in split_cache:
+                                    if is_prime(r):
+                                        prime_cache.add(r)
+                                    else:
+                                        dest.add(r)
+                            else:
+                                dest.add(part)
+
+        hard_wave = set()
         probe_queue = sorted(comp_set)
         while probe_queue:
-            p_found, p_surv = _packed_brent_probe(probe_queue, 512, 6)
-            split_cache.update(p_found)
-            next_probe: set[int] = set()
-            for c, d in p_found.items():
-                for part in (d, c // d):
-                    if part > 1 and not is_prime(part) and part not in split_cache:
-                        r = isqrt(part)
-                        if r * r == part:
-                            split_cache[part] = r
-                            if not is_prime(r) and r not in split_cache:
-                                next_probe.add(r)
-                        elif part < (1 << 36):
-                            sp = pollard_brent(part)
-                            split_cache[part] = sp
-                            for sub in (sp, part // sp):
-                                if sub > 1 and not is_prime(sub) and sub not in split_cache:
-                                    next_probe.add(sub)
-                        else:
-                            next_probe.add(part)
-            for s in p_surv:
-                if s < (1 << 44):
-                    sp = pollard_brent(s)
-                    split_cache[s] = sp
-                    for sub in (sp, s // sp):
-                        if sub > 1 and not is_prime(sub) and sub not in split_cache:
-                            next_probe.add(sub)
+            f1 = {}
+            s1 = _packed_brent(probe_queue, f1, max_r=64, batch_size=8)
+            split_cache.update(f1)
+            nxt = set()
+            _enqueue(f1, nxt)
+            small_s = []
+            for s in s1:
+                if s < (1 << 42):
+                    small_s.append(s)
                 else:
                     hard_wave.add(s)
-            probe_queue = sorted(next_probe)
+            if small_s:
+                f2 = {}
+                _packed_brent(small_s, f2, max_r=0, batch_size=8)
+                split_cache.update(f2)
+                _enqueue(f2, nxt)
+            probe_queue = sorted(nxt)
 
-        # Pass 2: True hard composites (>= 2^44, all factors > ~2^20) -> p-1 -> p+1 -> Packed Brent
         wave = sorted(hard_wave)
         while wave:
-            batch_splits = _split_hard_batch(wave)
-            split_cache.update(batch_splits)
-            next_wave: set[int] = set()
-            for c, d in batch_splits.items():
-                for part in (d, c // d):
-                    if part > 1 and not is_prime(part) and part not in split_cache:
-                        r = isqrt(part)
-                        if r * r == part:
-                            split_cache[part] = r
-                            if not is_prime(r) and r not in split_cache:
-                                next_wave.add(r)
-                        elif part < (1 << 44):
-                            sp = pollard_brent(part)
-                            split_cache[part] = sp
-                            for sub in (sp, part // sp):
-                                if sub > 1 and not is_prime(sub) and sub not in split_cache:
-                                    next_wave.add(sub)
-                        else:
-                            next_wave.add(part)
-            wave = sorted(next_wave)
+            fh = {}
+            sh = _pm1_packed(wave, fh, b1=1000, b2=28000, pack=6)
+            if sh:
+                sh = _ecm_w60(sh, fh, 140, 5400, 6, 8, 6)
+            if sh:
+                sh = _ecm_w60(sh, fh, 280, 14000, 12, 8, 15)
+            if sh:
+                _packed_brent(sh, fh, max_r=0, batch_size=8)
+            split_cache.update(fh)
+            nxt = set()
+            _enqueue(fh, nxt)
+            # Route any newly exposed small composites (< 2^42) to fast packed Brent, not back to p-1/ECM!
+            small_nxt = []
+            hard_nxt = []
+            for p_rem in nxt:
+                if p_rem < (1 << 42):
+                    small_nxt.append(p_rem)
+                else:
+                    hard_nxt.append(p_rem)
+            while small_nxt:
+                fs = {}
+                _packed_brent(small_nxt, fs, max_r=0, batch_size=8)
+                split_cache.update(fs)
+                nxt2 = set()
+                _enqueue(fs, nxt2)
+                small_nxt = sorted(nxt2)
+            wave = sorted(hard_nxt)
 
         for x, (ans, factors, pending) in deferred.items():
             stack = list(pending)
@@ -769,13 +851,18 @@ def solve_batch(nums: list[int]) -> list[int]:
                 cur, m = stack.pop()
                 if cur == 1:
                     continue
-                if is_prime(cur):
+                if cur in prime_cache:
+                    factors[cur] = factors.get(cur, 0) + m
+                elif cur in split_cache:
+                    d = split_cache[cur]
+                    stack.append((d, m))
+                    stack.append((cur // d, m))
+                elif is_prime(cur):
+                    prime_cache.add(cur)
                     factors[cur] = factors.get(cur, 0) + m
                 else:
-                    d = split_cache.get(cur)
-                    if d is None:
-                        d = pollard_brent(cur)
-                        split_cache[cur] = d
+                    d = pollard_brent(cur, 0)
+                    split_cache[cur] = d
                     stack.append((d, m))
                     stack.append((cur // d, m))
             for p, e in factors.items():
@@ -790,11 +877,11 @@ def solve_batch(nums: list[int]) -> list[int]:
     return [results[x] for x in nums]
 
 
-def sigma(x: int) -> int:
+def sigma(x):
     return solve_batch([x])[0]
 
 
-def main() -> None:
+def main():
     in_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     for fname in sorted(os.listdir(in_dir)):
